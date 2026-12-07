@@ -1,9 +1,10 @@
+import {once} from 'node:events';
 import net from 'node:net';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import iosDevice, {type Usbmux} from 'appium-ios-device';
 import {getDefaultSocket} from 'appium-ios-device/build/lib/usbmux/index.js';
 import {XCUITestDriver} from 'appium-xcuitest-driver';
-import B from 'bluebird';
 import {checkPortStatus} from 'portscanner';
 
 import type {FlutterDriver} from '../driver.js';
@@ -14,9 +15,6 @@ import {connectSocket, extractObservatoryUrl, OBSERVATORY_URL_PATTERN} from './o
 
 // appium-ios-device is CommonJS and Node 22 cannot detect `Usbmux` as a named export.
 const {Usbmux: UsbmuxClient} = iosDevice;
-
-// appium-xcuitest-driver does not export its opts type via package "exports"
-type XCUITestDriverOpts = ConstructorParameters<typeof XCUITestDriver>[0];
 
 const LOCALHOST = `127.0.0.1`;
 const activeForwardingSockets = new WeakMap<net.Server, Set<net.Socket>>();
@@ -37,7 +35,7 @@ export async function startIOSSession(
 ): Promise<[XCUITestDriver, IsolateSocket | null]> {
   this.log.info(`Starting an IOS proxy session`);
   injectDartVmServicePortFlags(caps, args);
-  const iosdriver = new XCUITestDriver({} as XCUITestDriverOpts);
+  const iosdriver = new XCUITestDriver({} as ConstructorParameters<typeof XCUITestDriver>[0]);
   if (!caps.observatoryWsUri) {
     iosdriver.eventEmitter.once('syslogStarted', (syslog) => {
       this._logmon = new LogMonitor(syslog, async (entry: LogEntry) => {
@@ -181,14 +179,9 @@ export async function getObservatoryWsUri(
     localSocket.pipe(remoteSocket);
     remoteSocket.pipe(localSocket);
   });
-  const listeningPromise = new B((resolve, reject) => {
-    this.localServer?.once(`listening`, resolve);
-    this.localServer?.once(`error`, reject);
-  });
-  if (this.localServer) {
-    activeForwardingSockets.set(this.localServer, openSockets);
-  }
-  this.localServer?.listen(localPort);
+  const listeningPromise = once(this.localServer, 'listening');
+  activeForwardingSockets.set(this.localServer, openSockets);
+  this.localServer.listen(localPort);
   try {
     await listeningPromise;
   } catch (e) {
@@ -261,7 +254,7 @@ async function ensureDeviceLogCaptureStarted(
     this.log.warn(
       `Device-log capture did not start during session create; retrying (attempt ${attempt}/${maxAttempts})`,
     );
-    await B.delay(2000);
+    await delay(2000);
     try {
       await iosdriver.startLogCapture();
     } catch (e) {

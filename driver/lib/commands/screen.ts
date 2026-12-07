@@ -21,6 +21,9 @@ import type {IsolateSocket} from '../sessions/isolate_socket.js';
 // flutter_driver's `CommandHandlerFactory` base, which `AppiumHandlerDriverExtension` (see
 // appium-handler's `appium_handler_extension.dart`) already inherits.
 export const getScreenshot = async function (this: FlutterDriver) {
+  if (this.desktopChromium) {
+    return this.desktopChromium.screenshot();
+  }
   const response = (await (this.socket as IsolateSocket).executeSocketCommand({
     command: `screenshot`,
     format: `4`, // ScreenshotFormat.png - see packages/flutter_driver/lib/src/common/screenshot.dart

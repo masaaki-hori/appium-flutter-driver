@@ -34,7 +34,7 @@ npm run lint             # oxlint
 npm run lint:fix
 npm run format           # oxfmt
 npm run format:check     # used in CI
-npm test                 # build + a few node:test unit tests (test/*.test.mjs)
+npm test                 # build + node:test unit tests run with tsx (test/*.test.ts, plus the fork's *.test.mjs)
 npm run clean            # tsc -b --clean
 ```
 
@@ -42,7 +42,7 @@ Before committing, run `npm test && npm run lint && npm run format:check` — th
 `nodejs.yml`. `npm test` alone does not catch formatting (oxfmt joins parameter lists that fit on
 one line).
 
-Unit tests are few (`test/*.test.mjs`, `node --test`). Correctness is mostly verified by:
+Unit tests (`test/*.test.ts` since upstream #971/#982, run with `tsx --test`; the fork's own two are still `.mjs`) cover command routing and reconnects. Correctness is mostly verified by:
 - CI type-check/lint/format (`nodejs.yml`)
 - End-to-end functional runs against a real emulator/simulator + a real Flutter app-under-test
   (`driver-function.yml`), driven by the Ruby example scripts in `example/ruby/`.
@@ -156,7 +156,7 @@ reimplementing native automation itself.
   in favor of upstream's when merging; `test/activate-app-reconnect.test.mjs` still covers it.
 - `getObservatoryWsUri` (iOS) opens the device port through `devicePortConnector.connect`, which
   is the fork's `connectDevicePort` (prefers the USB entry over Wi-Fi). Upstream calls
-  `utilities.connectPort` directly, so tests that mock that (`test/mobile-launch-app.test.mjs`)
+  `utilities.connectPort` directly, so tests that mock that (`test/mobile-launch-app.test.ts`)
   mock `devicePortConnector.connect` in this fork — re-check this after syncing upstream.
 - Isolate selection is upstream's `selectFlutterDriverIsolate` (#946, any isolate with
   `ext.flutter.driver`). The fork's older "main-named isolates" loop (`1955b2a`) was removed when
