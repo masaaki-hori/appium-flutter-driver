@@ -92,5 +92,12 @@
     "scripts": {
       "download-wda-sim": "./scripts/download-wda-sim.mjs"
     }
+  },
+  "allowScripts": {
+    "appium": true,
+    "bufferutil": true,
+    "esbuild@0.28.2": true,
+    "fsevents@2.3.3": true,
+    "utf-8-validate": true
   }
 }
