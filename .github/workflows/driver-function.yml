@@ -5,10 +5,12 @@ on:
   push:
     paths:
       - 'driver/**'
+      - '.github/workflows/driver-function.yml'
     branches: [ main ]
   pull_request:
     paths:
       - 'driver/**'
+      - '.github/workflows/driver-function.yml'
     branches: [ main ]
 
 permissions:
@@ -20,7 +22,8 @@ concurrency:
 
 jobs:
   ios_test:
-    runs-on: macos-15
+    # The checked-in IOSFullScreen simulator app and Flutter framework are x86_64-only.
+    runs-on: macos-15-intel
 
     env:
       XCODE_VERSION: 16.4
@@ -41,33 +44,21 @@ jobs:
         xcode-version: ${{ env.XCODE_VERSION }}
     - run: defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
 
-    - uses: futureware-tech/simulator-action@v6
-      with:
-        # https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md
-        model: ${{ env.IOS_DEVICE_NAME }}
-        os_version: ${{ env.IOS_VERSION }}
-
     # Start Appium
     - run: npm install -g appium
     - run: npm install
       working-directory:
         driver
-    - name: Download prebuilt WDA
-      # WDA versions are sometimes published to npm before their GitHub release assets exist;
-      # in that case the test falls back to building WDA from source.
-      continue-on-error: true
-      run: node scripts/download-wda-sim.mjs --platform=ios --outdir="$RUNNER_TEMP/wda"
+    - name: Download the simulator WDA used by the Flutter driver
       working-directory: driver
-    - run: |
+      run: node node_modules/appium-xcuitest-driver/scripts/download-wda.mjs --platform=iOS --kind=sim --outdir="$RUNNER_TEMP/wda"
+    - name: Start Appium with the downloaded WDA
+      env:
+        WDA_CAPABILITIES: >-
+          {"appium:isHeadless":true,"appium:usePreinstalledWDA":true,"appium:prebuiltWDAPath":"${{ runner.temp }}/wda/WebDriverAgentRunner-Runner.app"}
+      run: |
         appium driver install --source=local driver
-        nohup appium --log-timestamp --log-no-colors --keep-alive-timeout 1800 > appium.log 2>&1 &
-        sleep 5
-        # Verify Appium server is running
-        if ! lsof -Pi :4723 -sTCP:LISTEN -t >/dev/null ; then
-          echo "Appium server failed to start"
-          cat appium.log
-          exit 1
-        fi
+        nohup appium --default-capabilities "$WDA_CAPABILITIES" --log-timestamp --log-no-colors > appium.log &
 
     - name: Set up Ruby
       uses: ruby/setup-ruby@v1
@@ -76,15 +67,16 @@ jobs:
     - name: Install dependencies
       run: bundle install
       working-directory: example/ruby
+    - uses: futureware-tech/simulator-action@v6
+      with:
+        # https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md
+        model: ${{ env.IOS_DEVICE_NAME }}
+        os_version: ${{ env.IOS_VERSION }}
+        wait_for_boot: true
+        settle_timeout_seconds: 120
+
     - name: Run tests
-      run: |
-        wda="$RUNNER_TEMP/wda/WebDriverAgentRunner-Runner.app"
-        if [ -d "$wda" ]; then
-          export PREBUILT_WDA_PATH="$wda"
-        else
-          echo "Prebuilt WDA is not available; WDA will be built from source"
-        fi
-        ruby example_sample2_ios.rb
+      run: ruby example_sample2_ios.rb
       working-directory: example/ruby
 
     - name: Save server output

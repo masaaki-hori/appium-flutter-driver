@@ -161,7 +161,13 @@ reimplementing native automation itself.
 - Isolate selection is upstream's `selectFlutterDriverIsolate` (#946, any isolate with
   `ext.flutter.driver`). The fork's older "main-named isolates" loop (`1955b2a`) was removed when
   merging; the fork keeps only its connection retry and the detailed "extension not found" error
-  in `observatory.ts`.
+  in `observatory.ts`. Since upstream 4.6.0 (#977) the connection is upstream's `ConnectionAttempt`;
+  the fork wraps it in `connectSocket`'s retry loop (5 attempts, kept within `setupTimeoutMs` when
+  given, no retry when the extension is missing), passes the missing-extension reason through
+  `ConnectionAttempt`'s `finish`, and re-throws RPC errors in `instrumentSocketCall`.
+- `getScreenshot` (`lib/commands/screen.ts`) uses flutter_driver's `screenshot` command, not
+  upstream's `_flutter.screenshot` RPC; upstream's test for it in `test/flutter-commands.test.ts`
+  is adapted to that.
 - `driver/npm-shrinkwrap.json` is committed — prefer `npm install` (respecting the shrinkwrap) over
   actions that would regenerate it unnecessarily.
 - Peer dependency is `appium ^3.0.0`; Node engines are constrained to `^20.19.0 || ^22.12.0 ||

@@ -6,7 +6,7 @@ import _ from 'lodash';
 
 import type {FlutterDriver} from '../driver.js';
 import {decode} from './base64url.js';
-import {DartVmConnectionClosedError, IsolateSocket} from './isolate_socket.js';
+import {DartVmConnectionClosedError, IsolateSocket, normalizeIsolateId} from './isolate_socket.js';
 import type {LogEntry} from './log-monitor.js';
 
 const truncateLength = 500;
@@ -29,25 +29,51 @@ const moduleCheckIntervalMs = 500;
 // necessarily right when it's ready to service RPC calls. That gap is normally sub-second, but
 // on a slower/real device it can occasionally outlast a single connection attempt, so a handful
 // of quick retries here absorbs the race without needing 'maxRetryCount'/'retryBackoffTime'
-// (which only govern waiting for the log line itself, not this connection).
+// (which only govern waiting for the log line itself, not this connection) (fork change).
 const socketConnectRetryCount = 5;
 const socketConnectRetryIntervalMs = 1000;
+
+// Set when the VM service was reachable but no isolate registered flutter_driver's extension:
+// the app under test isn't calling `enableFlutterDriverExtension()` - most often a build without
+// the flag that guards it, or an old build still installed (with `noReset`, an installed app is
+// not replaced by a newer build). Reported in the thrown error so the client sees the cause, not
+// only "check the server log", and not retried (fork change).
+const missingExtensionReason =
+  `the app under test did not register the flutter_driver extension ("ext.flutter.driver") ` +
+  `within ${(moduleCheckIntervalCount * moduleCheckIntervalMs) / 1000}s. Make sure it calls ` +
+  `enableFlutterDriverExtension() before runApp() (check the build flags that enable it), ` +
+  `and that the installed app is the build you expect`;
 
 async function selectFlutterDriverIsolate(
   this: FlutterDriver,
   socket: IsolateSocket,
-  isolateId?: string | number,
+  configuredIsolateId?: string | number,
+  preferredIsolateId?: string | number,
 ): Promise<void> {
-  if (isolateId) {
-    if (!(await socket.hasFlutterDriverExtension(isolateId))) {
-      throw new Error(`"ext.flutter.driver" is not found in the given isolate ${isolateId}`);
+  // On the first attach an explicitly configured isolate is required. Reconnect may discover a replacement.
+  if (configuredIsolateId && !preferredIsolateId) {
+    const id = normalizeIsolateId(configuredIsolateId);
+    if (!(await socket.hasFlutterDriverExtension(id))) {
+      throw new Error(`"ext.flutter.driver" is not found in the given isolate ${configuredIsolateId}`);
     }
+    socket.isolateId = id;
     return;
   }
 
   const vm = await socket.getVM();
   if (!Array.isArray(vm?.isolates)) {
     throw new Error(`Cannot get Dart VM isolate info`);
+  }
+  if (preferredIsolateId) {
+    const preferredId = normalizeIsolateId(preferredIsolateId);
+    const preferred = vm.isolates.find(({id}) => normalizeIsolateId(id) === preferredId);
+    if (preferred && (await socket.hasFlutterDriverExtension(preferred.id))) {
+      socket.isolateId = preferred.id;
+      return;
+    }
+    this.log.info(
+      `Previous Flutter driver isolate ${preferredIsolateId} is unavailable. Discovering an active isolate.`,
+    );
   }
   this.log.info(`Listing all isolates: ${JSON.stringify(vm.isolates)}`);
 
@@ -66,166 +92,196 @@ async function selectFlutterDriverIsolate(
   throw new Error(`"ext.flutter.driver" is not found in any Dart isolate`);
 }
 
-// SOCKETS
+interface ConnectionOptions {
+  setupTimeoutMs?: number;
+  preferredIsolateId?: string | number;
+}
+
+function instrumentSocketCall(driver: FlutterDriver, socket: IsolateSocket) {
+  const originalCall = socket.call.bind(socket);
+  socket.call = async (...args: any[]) => {
+    try {
+      return await originalCall(...args);
+    } catch (e) {
+      if (e instanceof DartVmConnectionClosedError) {
+        throw e;
+      }
+      if (!socket.isConnected) {
+        throw new DartVmConnectionClosedError(`The Dart VM connection is closed${socket.disconnectDetails}`);
+      }
+      driver.log.errorWithException(e instanceof Error ? e : new Error(JSON.stringify(e)));
+      // Re-throw (rather than resolving to undefined) so callers see the real failure
+      // (e.g. a VM service RPC error) instead of a confusing secondary TypeError from
+      // dereferencing an undefined result (fork change)
+      throw e;
+    }
+  };
+}
+
+async function waitForDriverIsolate(
+  driver: FlutterDriver,
+  socket: IsolateSocket,
+  isolateId: string | number | undefined,
+  options: ConnectionOptions,
+) {
+  // A background engine may start before the UI isolate. Retry discovery while the socket is open.
+  let closed: DartVmConnectionClosedError | undefined;
+  await retryInterval(moduleCheckIntervalCount, moduleCheckIntervalMs, async () => {
+    try {
+      await selectFlutterDriverIsolate.call(driver, socket, isolateId, options.preferredIsolateId);
+    } catch (error) {
+      if (!(error instanceof DartVmConnectionClosedError)) {
+        throw error;
+      }
+      closed = error;
+    }
+  });
+  if (closed) {
+    throw closed;
+  }
+}
+
+class ConnectionAttempt {
+  private deadline?: NodeJS.Timeout;
+  private settled = false;
+
+  constructor(
+    private readonly driver: FlutterDriver,
+    private readonly socket: IsolateSocket,
+    private readonly host: string,
+    private readonly isolateId: string | number | undefined,
+    private readonly options: ConnectionOptions,
+    private readonly finish: (socket: IsolateSocket | null, reason?: string) => void,
+  ) {}
+
+  start() {
+    this.socket.on('open', this.onOpen);
+    this.socket.on('error', this.onError);
+    this.socket.on('timeout', this.onTimeout);
+    const {driver, host, socket} = this;
+    socket.on('close', () => driver.log.info(`Connection to ${host} closed${socket.disconnectDetails}`));
+    if (this.options.setupTimeoutMs) {
+      this.deadline = setTimeout(this.onTimeout, this.options.setupTimeoutMs);
+    }
+  }
+
+  private onError = (event: {message?: string; error?: NodeJS.ErrnoException; code?: string}) => {
+    // Keep transport diagnostics without copying arbitrary URL paths into the server log.
+    const code = event.error?.code ?? event.code;
+    const status = /^Unexpected server response: \d{3}\b/.exec(event.message ?? '')?.[0];
+    const reason = status ?? (code && /^[A-Z][A-Z0-9_]+$/.test(code) ? code : undefined);
+    this.fail(`Connection to ${this.host} failed${reason ? `: ${reason}` : ''}`);
+  };
+  private onTimeout = () => this.fail(`Connection to ${this.host} timed out`);
+  private onOpen = async () => {
+    try {
+      this.driver.log.info(`Connecting to Dart Observatory at ${this.host}`);
+      instrumentSocketCall(this.driver, this.socket);
+      await waitForDriverIsolate(this.driver, this.socket, this.isolateId, this.options);
+      this.resolve(this.socket);
+    } catch (error) {
+      if (String(error?.message).includes(`"ext.flutter.driver" is not found`)) {
+        this.driver.log.debug(error.message);
+        this.fail(`Connected to ${this.host}, but ${missingExtensionReason}`, missingExtensionReason);
+        return;
+      }
+      this.fail(`Cannot set up the connection to ${this.host}: ${error.message}`);
+    }
+  };
+
+  private fail(message: string, reason?: string) {
+    if (!this.settled) {
+      this.driver.log.error(message);
+      this.resolve(null, reason);
+    }
+  }
+
+  private resolve(result: IsolateSocket | null, reason?: string) {
+    if (this.settled) {
+      return;
+    }
+    this.settled = true;
+    clearTimeout(this.deadline);
+    this.socket.removeListener('open', this.onOpen);
+    this.socket.removeListener('error', this.onError);
+    this.socket.removeListener('timeout', this.onTimeout);
+    if (!result) {
+      this.socket.dispose();
+    }
+    this.finish(result, reason);
+  }
+}
+
 /**
- * Opens an isolate socket for the given Flutter observatory URL, retrying a few times to absorb
- * the brief window right after the VM service starts listening where it isn't reliably
- * connectable yet.
+ * Connects to the Dart VM Service and selects an isolate with the Flutter driver extension,
+ * retrying a few times to absorb the brief window right after the VM service starts listening
+ * where it isn't reliably connectable yet (fork change). With `setupTimeoutMs`, the retries stay
+ * within that overall deadline.
+ * @param options Controls the overall setup deadline and the isolate to prefer when reconnecting.
  */
 export async function connectSocket(
   this: FlutterDriver,
   dartObservatoryURL: string,
   caps: Record<string, any>,
+  options: ConnectionOptions = {},
 ): Promise<IsolateSocket> {
+  const host = URL.canParse(dartObservatoryURL) ? new URL(dartObservatoryURL).host : '(invalid endpoint)';
+  const deadline = options.setupTimeoutMs ? Date.now() + options.setupTimeoutMs : undefined;
   let lastError: Error | undefined;
   for (let attempt = 1; attempt <= socketConnectRetryCount; attempt++) {
-    try {
-      return await attemptConnectSocket.bind(this)(dartObservatoryURL, caps);
-    } catch (e) {
-      lastError = e as Error;
-      if (attempt < socketConnectRetryCount) {
-        this.log.debug(
-          `Attempt ${attempt}/${socketConnectRetryCount} to connect to the Dart Observatory failed, ` +
-            `retrying in ${socketConnectRetryIntervalMs}ms: ${lastError.message}`,
-        );
-        await new Promise((resolve) => setTimeout(resolve, socketConnectRetryIntervalMs));
-      }
+    const remainingMs = deadline === undefined ? undefined : deadline - Date.now();
+    if (remainingMs !== undefined && remainingMs <= 0) {
+      break;
+    }
+    const result = await attemptConnectSocket.call(this, dartObservatoryURL, host, caps, {
+      ...options,
+      setupTimeoutMs: remainingMs,
+    });
+    if (result instanceof IsolateSocket) {
+      return result;
+    }
+    lastError = result;
+    // The VM service answered, so another attempt would only wait the same 15 s again.
+    if (result.message.includes(missingExtensionReason)) {
+      break;
+    }
+    if (attempt < socketConnectRetryCount) {
+      this.log.debug(
+        `Attempt ${attempt}/${socketConnectRetryCount} to connect to the Dart Observatory failed, ` +
+          `retrying in ${socketConnectRetryIntervalMs}ms: ${result.message}`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, socketConnectRetryIntervalMs));
     }
   }
-  throw lastError;
+  throw (
+    lastError ??
+    new Error(`Cannot connect to the Dart Observatory URL at ${host}. Check the server log for more details`)
+  );
 }
 
 async function attemptConnectSocket(
   this: FlutterDriver,
   dartObservatoryURL: string,
+  host: string,
   caps: Record<string, any>,
-): Promise<IsolateSocket> {
-  const isolateId = caps.isolateId;
-
-  this.log.debug(`Establishing a connection to the Dart Observatory`);
-
-  // Why this attempt failed, when it is more specific than "could not connect" - reported in the
-  // thrown error so the client sees the cause, not only "check the server log".
-  let failureReason: string | undefined;
-
-  const connectedPromise = new Promise<IsolateSocket | null>((resolve) => {
-    const socket = new IsolateSocket(dartObservatoryURL);
-
-    const removeListenerAndResolve = (r: IsolateSocket | null) => {
-      socket.removeListener(`error`, onErrorListener);
-      socket.removeListener(`timeout`, onTimeoutListener);
-      socket.removeListener(`open`, onOpenListener);
-      resolve(r);
-    };
-
-    // Add an 'error' event handler for the client socket
-    const onErrorListener = (ex: Error) => {
-      this.log.error(`Connection to ${dartObservatoryURL} got an error: ${ex.message}`);
-      removeListenerAndResolve(null);
-    };
-    socket.on(`error`, onErrorListener);
-    // Add a 'close' event handler for the client socket
-    socket.on(`close`, () => {
-      this.log.info(`Connection to ${dartObservatoryURL} closed`);
-      // @todo do we need to set this.socket = null?
-    });
-    // Add a 'timeout' event handler for the client socket
-    const onTimeoutListener = () => {
-      this.log.error(`Connection to ${dartObservatoryURL} timed out`);
-      removeListenerAndResolve(null);
-    };
-    socket.on(`timeout`, onTimeoutListener);
-    const setUpSocket = async () => {
-      const originalSocketCall = socket.call;
-      socket.call = async (...args: any) => {
-        try {
-          // `await` is needed so that rejected promise will be thrown and caught
-          return await originalSocketCall.apply(socket, args);
-        } catch (e) {
-          // A dropped connection must fail the caller. Handlers such as enterText return this
-          // result as is, so an undefined result here would report the command as a success.
-          if (e instanceof DartVmConnectionClosedError) {
-            throw e;
-          }
-          if (!socket.isConnected) {
-            throw new DartVmConnectionClosedError(`The Dart VM connection is closed (${e?.message ?? e})`);
-          }
-          this.log.errorWithException(e instanceof Error ? e : new Error(JSON.stringify(e)));
-          // Re-throw (rather than resolving to undefined) so callers see the real failure
-          // (e.g. a VM service RPC error) instead of a confusing secondary TypeError from
-          // dereferencing an undefined result (fork change)
-          throw e;
-        }
-      };
-      this.log.info(`Connecting to Dart Observatory: ${dartObservatoryURL}`);
-
-      if (isolateId) {
-        this.log.info(`Listing the given isolate id: ${isolateId}`);
-        socket.isolateId = isolateId;
-      }
-
-      // It could take time to load the expected module. Refresh automatic discovery on each
-      // retry because a background engine can start before the UI isolate that exposes the driver.
-      // A closed connection cannot recover by retrying, so stop the retries and fail the setup.
-      let connectionClosedError: DartVmConnectionClosedError | undefined;
-      try {
-        await retryInterval(moduleCheckIntervalCount, moduleCheckIntervalMs, async () => {
-          try {
-            await selectFlutterDriverIsolate.call(this, socket, isolateId);
-          } catch (e) {
-            if (e instanceof DartVmConnectionClosedError) {
-              connectionClosedError = e;
-              return;
-            }
-            throw e;
-          }
-        });
-      } catch (e) {
-        if (e.message.includes(`"ext.flutter.driver" is not found`)) {
-          // The VM service is reachable, but no isolate ever registered flutter_driver's
-          // extension: the app under test isn't calling `enableFlutterDriverExtension()` - most
-          // often a build without the flag that guards it, or an old build still installed
-          // (with `noReset`, an installed app is not replaced by a newer build).
-          failureReason =
-            `the app under test did not register the flutter_driver extension ("ext.flutter.driver") ` +
-            `within ${(moduleCheckIntervalCount * moduleCheckIntervalMs) / 1000}s. Make sure it calls ` +
-            `enableFlutterDriverExtension() before runApp() (check the build flags that enable it), ` +
-            `and that the installed app is the build you expect`;
-          this.log.error(`Connected to ${dartObservatoryURL}, but ${failureReason}`);
-          this.log.debug(e.message);
-        } else {
-          this.log.error(e.message);
-        }
-        removeListenerAndResolve(null);
-        return;
-      }
-      if (connectionClosedError) {
-        throw connectionClosedError;
-      }
-      removeListenerAndResolve(socket);
-    };
-    // `open` listeners are not awaited. Settle the connection promise on a setup failure instead of
-    // leaving an unhandled rejection and a promise that never settles.
-    const onOpenListener = () => {
-      setUpSocket().catch((e) => {
-        this.log.error(`Cannot set up the connection to ${dartObservatoryURL}: ${e.message}`);
-        removeListenerAndResolve(null);
-        socket.dispose();
-      });
-    };
-    socket.on(`open`, onOpenListener);
-  });
-
-  const connectedSocket = await connectedPromise;
-  if (connectedSocket) {
-    return connectedSocket;
+  options: ConnectionOptions,
+): Promise<IsolateSocket | Error> {
+  const failure = `Cannot connect to the Dart Observatory URL at ${host}. Check the server log for more details`;
+  let socket: IsolateSocket;
+  try {
+    socket = new IsolateSocket(dartObservatoryURL);
+  } catch {
+    return new Error(failure);
   }
-
-  throw new Error(
-    failureReason
-      ? `Connected to the Dart Observatory URL ${dartObservatoryURL}, but ${failureReason}`
-      : `Cannot connect to the Dart Observatory URL ${dartObservatoryURL}. Check the server log for more details`,
+  const {connected, reason} = await new Promise<{connected: IsolateSocket | null; reason?: string}>((resolve) =>
+    new ConnectionAttempt(this, socket, host, caps.isolateId, options, (connected, reason) =>
+      resolve({connected, reason}),
+    ).start(),
   );
+  if (!connected) {
+    return new Error(reason ? `Connected to the Dart Observatory URL at ${host}, but ${reason}` : failure);
+  }
+  return connected;
 }
 
 /**

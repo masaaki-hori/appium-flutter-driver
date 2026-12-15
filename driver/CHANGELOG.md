@@ -1,3 +1,15 @@
+## [4.6.0](https://github.com/appium/appium-flutter-driver/compare/v4.5.1...v4.6.0) (2026-12-13)
+
+### Features
+
+* support native Flutter desktop automation on macOS and Windows ([#977](https://github.com/appium/appium-flutter-driver/issues/977)) ([9d22f89](https://github.com/appium/appium-flutter-driver/commit/9d22f89fe139d812cce20c3d04320117d750497a))
+
+## [4.5.1](https://github.com/appium/appium-flutter-driver/compare/v4.5.0...v4.5.1) (2026-12-12)
+
+### Bug Fixes
+
+* **android:** delete the session when the port forward cannot be removed ([#986](https://github.com/appium/appium-flutter-driver/issues/986)) ([60fdd04](https://github.com/appium/appium-flutter-driver/commit/60fdd0413ddee2cb11a8bbf4eda568be71835bd4))
+
 ## [4.5.0](https://github.com/appium/appium-flutter-driver/compare/v4.4.0...v4.5.0) (2026-12-07)
 
 ### Features
