@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'driver/**'
+      - 'README.md'
+      - 'LICENSE'
+      - '.github/workflows/release.yml'
+
+# Runs wait on the Release environment's manual approval, so pushes can pile up
+# behind it. Keep at most one pending run per branch: a newer push cancels the
+# older *pending* run (it would be stale by the time it's approved anyway), while
+# cancel-in-progress: false never kills a run that's already publishing.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: Release
+    defaults:
+      run:
+        working-directory: driver
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+    - name: Fetch all tags
+      run: git fetch --tags --force
+    - name: Use Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: lts/*
+        check-latest: true
+    - run: npm install --no-package-lock
+      name: Install dependencies
+    - run: npm run lint
+      name: Run NPM Lint
+    - run: npm test
+      name: Run unit tests
+    - run: npx semantic-release
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      name: Release
+    # The version in package.json is on npm only after a successful publish, so a failed publish is retried
+    # by the next run, whether or not that run released anything.
+    - id: unpublished
+      run: |
+        version=$(node -p "require('./package.json').version")
+        if npm view "appium-flutter-driver@$version" version > /dev/null 2>&1; then
+          echo "value=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "value=true" >> "$GITHUB_OUTPUT"
+        fi
+      name: Check if the version is published
+    # semantic-release only bumps package.json (npmPublish: false in release.config.mjs). The package is
+    # published from a staged, bundled copy so that published node_modules never include devDependencies,
+    # using the steps of the shared action that cannot run in a subdirectory.
+    # README/LICENSE live at the repo root; prepublishOnly is skipped when staging.
+    - run: cp ../README.md ../LICENSE ./
+      if: steps.unpublished.outputs.value == 'true'
+      name: Copy README and LICENSE
+    - uses: actions/checkout@v7
+      if: steps.unpublished.outputs.value == 'true'
+      with:
+        repository: appium/appium-workflows
+        ref: main
+        path: .appium-workflows
+    - run: node ../.appium-workflows/.github/actions/publish-npm-bundle/prepare-npm-bundle.mjs
+      if: steps.unpublished.outputs.value == 'true'
+      name: Stage the package
+      env:
+        BUNDLE_FILENAME: package.tgz
+        # sharp's native binaries are platform-specific; let consumers' install fetch them
+        UNBUNDLED_PACKAGES: sharp
+    - run: npm publish --ignore-scripts package.tgz
+      if: steps.unpublished.outputs.value == 'true'
+      name: Publish the package
+      working-directory: driver/.release-pkg

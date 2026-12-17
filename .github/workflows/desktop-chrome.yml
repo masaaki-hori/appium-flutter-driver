@@ -6,10 +6,11 @@ on:
     branches: [main]
     paths: &test_paths
       - 'driver/**'
-      - 'example/flutter_web_counter/**'
+      - 'example/flutter_test_app/**'
       - 'example/dart/**'
       - 'example/nodejs/package.json'
       - 'example/nodejs/src/desktop-chrome.test.mts'
+      - 'example/nodejs/src/scenarios.mts'
       - '.github/workflows/desktop-chrome.yml'
   pull_request:
     paths: *test_paths
@@ -46,10 +47,10 @@ jobs:
           cache: true
       - name: Build Flutter web counter
         run: flutter build web --target integration_main.dart --debug --no-web-resources-cdn
-        working-directory: example/flutter_web_counter
+        working-directory: example/flutter_test_app
       - name: Install driver from checkout
         run: |
-          npm install -g appium@3
+          npm install -g appium@4
           npm install --prefix driver
           appium driver install --source=local "$GITHUB_WORKSPACE/driver"
       - run: npm install
@@ -78,15 +79,15 @@ jobs:
             "$CHROMEDRIVER_EXECUTABLE" --version
             google-chrome --version
           fi
-          python -m http.server 8080 --bind 127.0.0.1 --directory example/flutter_web_counter/build/web > fixture.log 2>&1 &
+          python -m http.server 8080 --bind 127.0.0.1 --directory example/flutter_test_app/build/web > fixture.log 2>&1 &
           fixture_pid=$!
-          appium --address 127.0.0.1 > appium.log 2>&1 &
+          appium --address 127.0.0.1 --allow-insecure=flutter:chromedriver_allow_any_executable > appium.log 2>&1 &
           appium_pid=$!
           trap 'kill "$fixture_pid" "$appium_pid" || true' EXIT
           for url in http://127.0.0.1:8080 http://127.0.0.1:4723/status; do
             curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 "$url" --output /dev/null
           done
-          node --test example/nodejs/src/desktop-chrome.test.mts
+          node --test --test-force-exit example/nodejs/src/desktop-chrome.test.mts
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

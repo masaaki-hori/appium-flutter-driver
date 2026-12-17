@@ -2,16 +2,12 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {afterEach, beforeEach, it} from 'node:test';
 
-import {Server} from 'rpc-websockets';
+import {IosSession} from '../lib/platforms/ios.js';
+import type {IsolateSocket} from '../lib/vm/isolate_socket.js';
+import {connectSocket} from '../lib/vm/observatory.js';
+import {FakeVmService, noopLog, tcpPort} from './server.js';
 
-import {connectIOSSession} from '../build/lib/sessions/ios.js';
-import type {IsolateSocket} from '../build/lib/sessions/isolate_socket.js';
-import {connectSocket} from '../build/lib/sessions/observatory.js';
-import {tcpPort} from './server.js';
-
-const noopLog = {info() {}, debug() {}, warn() {}, error() {}, errorWithException() {}};
-
-let server: Server;
+let server: FakeVmService;
 let url: string;
 let socket: IsolateSocket | undefined;
 let vmRequests: number;
@@ -22,32 +18,24 @@ beforeEach(async () => {
   vmRequests = 0;
   isolateRequests = [];
   uiAppearsAfterFirstVm = false;
-  server = new Server({host: '127.0.0.1', port: 0});
+  server = new FakeVmService({host: '127.0.0.1', port: 0});
   await new Promise<void>((resolve) => server.on('listening', resolve));
   url = `ws://127.0.0.1:${tcpPort(server.wss)}/ws`;
 
-  server.register(
-    'getVM',
-    () => {
-      vmRequests++;
-      const isolates = [{id: 'isolates/background', name: 'main'}];
-      if (!uiAppearsAfterFirstVm || vmRequests > 1) {
-        isolates.push({id: 'isolates/ui', name: 'main'});
-      }
-      return {isolates};
-    },
-    '/ws',
-  );
-  server.register(
-    'getIsolate',
-    ({isolateId}) => {
-      isolateRequests.push(isolateId);
-      return {
-        extensionRPCs: isolateId === 'isolates/ui' || isolateId === 'isolates/explicit' ? ['ext.flutter.driver'] : [],
-      };
-    },
-    '/ws',
-  );
+  server.register('getVM', () => {
+    vmRequests++;
+    const isolates = [{id: 'isolates/background', name: 'main'}];
+    if (!uiAppearsAfterFirstVm || vmRequests > 1) {
+      isolates.push({id: 'isolates/ui', name: 'main'});
+    }
+    return {isolates};
+  });
+  server.register('getIsolate', ({isolateId}) => {
+    isolateRequests.push(isolateId);
+    return {
+      extensionRPCs: isolateId === 'isolates/ui' || isolateId === 'isolates/explicit' ? ['ext.flutter.driver'] : [],
+    };
+  });
 });
 
 afterEach(async () => {
@@ -87,7 +75,13 @@ it('checks only the explicitly configured isolate', async () => {
 });
 
 it('passes the configured isolate through the iOS session connection', async () => {
-  socket = await connectIOSSession.call({log: noopLog}, {}, {observatoryWsUri: url, isolateId: 'isolates/explicit'});
+  const session = new IosSession(
+    {} as never,
+    {observatoryWsUri: url, isolateId: 'isolates/explicit'},
+    noopLog as never,
+  );
+  await session.connect();
+  socket = session.transport.socket!;
   assert.equal(socket?.isolateId, 'isolates/explicit');
   assert.equal(vmRequests, 0);
   assert.deepEqual(isolateRequests, ['isolates/explicit']);
@@ -95,8 +89,11 @@ it('passes the configured isolate through the iOS session connection', async () 
 
 it('discovers the new UI isolate when an iOS relaunch replaces the pinned isolate', async () => {
   const messages: string[] = [];
-  const driver = {log: {...noopLog, info: (message: string) => messages.push(message)}, connectedVmServiceUrl: url};
-  socket = await connectIOSSession.call(driver, {}, {observatoryWsUri: url, isolateId: 'isolates/old'});
+  const log = {...noopLog, info: (message: string) => messages.push(message)};
+  const session = new IosSession({} as never, {observatoryWsUri: url, isolateId: 'isolates/old'}, log as never);
+  session.vmServiceUrl = url;
+  await session.connect();
+  socket = session.transport.socket!;
   assert.equal(socket?.isolateId, 'isolates/ui');
   assert.deepEqual(isolateRequests, ['isolates/background', 'isolates/ui']);
   assert.ok(messages.some((message) => message.includes('isolates/old is unavailable')));

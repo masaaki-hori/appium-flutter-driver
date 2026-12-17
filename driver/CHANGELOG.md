@@ -1,3 +1,138 @@
+## [6.1.2](https://github.com/appium/appium-flutter-driver/compare/v6.1.1...v6.1.2) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** enable strict TypeScript mode ([#1038](https://github.com/appium/appium-flutter-driver/issues/1038)) ([da2a8ad](https://github.com/appium/appium-flutter-driver/commit/da2a8ad25a566e8de34a924436bb42aca9f43eb7))
+
+### Code Refactoring
+
+* **driver:** put the way commands reach the app behind a transport interface ([#1036](https://github.com/appium/appium-flutter-driver/issues/1036)) ([dcb7f02](https://github.com/appium/appium-flutter-driver/commit/dcb7f02564276e5334c1ed4bc072e2a1161354f9))
+
+## [6.1.1](https://github.com/appium/appium-flutter-driver/compare/v6.1.0...v6.1.1) (2026-12-16)
+
+### Reverts
+
+* Revert "ci: restore the driver workflow filename trusted by npm" [skip ci] ([5fa8b3c](https://github.com/appium/appium-flutter-driver/commit/5fa8b3cf952a9b3f2bd17829193fb8265dc9755a))
+
+### Miscellaneous Chores
+
+* **driver:** note the npm trusted publisher workflow filename ([99be07f](https://github.com/appium/appium-flutter-driver/commit/99be07f4747be38c186edb568cf3522436043735))
+
+## [6.1.0](https://github.com/appium/appium-flutter-driver/compare/v6.0.7...v6.1.0) (2026-12-16)
+
+### Features
+
+* **driver:** reconnect to the Dart VM Service after mobile:startActivity ([#1034](https://github.com/appium/appium-flutter-driver/issues/1034)) ([5f35272](https://github.com/appium/appium-flutter-driver/commit/5f35272669d1b0fe03eb958c063cebb8ef8f7f7b))
+
+### Code Refactoring
+
+* **driver:** make native desktop and desktop Chromium platforms ([#1035](https://github.com/appium/appium-flutter-driver/issues/1035)) ([24470a2](https://github.com/appium/appium-flutter-driver/commit/24470a2a54233d2b3c0a156b8218fbed283b9635))
+* **driver:** put the Android and iOS specifics behind a platform interface ([#1033](https://github.com/appium/appium-flutter-driver/issues/1033)) ([a8c8ca5](https://github.com/appium/appium-flutter-driver/commit/a8c8ca5bfd5d1e453f371da7cec07ad7cb9aca2e))
+
+## [6.0.7](https://github.com/appium/appium-flutter-driver/compare/v6.0.6...v6.0.7) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** check the architecture with @appium/archward ([#1032](https://github.com/appium/appium-flutter-driver/issues/1032)) ([47c337f](https://github.com/appium/appium-flutter-driver/commit/47c337f8d06f0862781fa874d80b1a5fc5eb9209))
+
+## [6.0.6](https://github.com/appium/appium-flutter-driver/compare/v6.0.5...v6.0.6) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** port the doctor checks to TypeScript ([#1031](https://github.com/appium/appium-flutter-driver/issues/1031)) ([62f6af3](https://github.com/appium/appium-flutter-driver/commit/62f6af38fb3a1080eaf2b1685f68a192302d820f))
+
+## [6.0.5](https://github.com/appium/appium-flutter-driver/compare/v6.0.4...v6.0.5) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** drop appium-flutter-finder ([#1030](https://github.com/appium/appium-flutter-driver/issues/1030)) ([1017dc1](https://github.com/appium/appium-flutter-driver/commit/1017dc1c5cdabde8b925c71a768e976d63528435))
+
+## [6.0.4](https://github.com/appium/appium-flutter-driver/compare/v6.0.3...v6.0.4) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** drop lodash and portscanner ([#1028](https://github.com/appium/appium-flutter-driver/issues/1028)) ([bc1b582](https://github.com/appium/appium-flutter-driver/commit/bc1b582a3293f13c79d2194aa7b44fa681ec1b01))
+
+## [6.0.3](https://github.com/appium/appium-flutter-driver/compare/v6.0.2...v6.0.3) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** allow newer versions of appium-ios-remotexpc ([#1029](https://github.com/appium/appium-flutter-driver/issues/1029)) ([daa684e](https://github.com/appium/appium-flutter-driver/commit/daa684ef365566d18ee78ac5435bc37cf0cf28fa))
+
+## [6.0.2](https://github.com/appium/appium-flutter-driver/compare/v6.0.1...v6.0.2) (2026-12-16)
+
+### Miscellaneous Chores
+
+* **driver:** replace rpc-websockets with a client on ws and c8 with the Node coverage ([#1027](https://github.com/appium/appium-flutter-driver/issues/1027)) ([f658b3d](https://github.com/appium/appium-flutter-driver/commit/f658b3d95c5214b898b861dac32e6c844cd55209))
+
+## [6.0.1](https://github.com/appium/appium-flutter-driver/compare/v6.0.0...v6.0.1) (2026-12-16)
+
+### Bug Fixes
+
+* **driver:** replace appium-ios-device with appium-ios-remotexpc and fix the release publish ([#1025](https://github.com/appium/appium-flutter-driver/issues/1025)) ([f1f3da7](https://github.com/appium/appium-flutter-driver/commit/f1f3da7a13e34e3ac8a5e9dfdebcaff3723838ad))
+
+## [6.0.0](https://github.com/appium/appium-flutter-driver/compare/v5.0.3...v6.0.0) (2026-12-16)
+
+### ⚠ BREAKING CHANGES
+
+* **driver:** Apps under test must use Flutter 3.10.0 or later with Dart 3.0.0 or later. Rebuild older apps with a supported Flutter SDK. The driver no longer parses legacy Observatory announcements or calls the private _clearVMTimeline method.
+
+* remove todo
+
+* refactor(driver): use inherited capability validation and WebSocket types
+
+Remove the unused FlutterDriver.device field and redundant type suppressions.
+
+* feat(driver)!: remove legacy JSONWP touch and element handling
+* **driver:** Use elementClick or flutter:clickElement for taps and flutter:longTap for long presses. The driver no longer exposes performTouch, tap, tapEl or longTap as Node.js methods. Pass encoded finder strings or W3C element references instead of JSONWP ELEMENT objects, and pass a single string to setValue.
+
+* refactor(driver): simplify mobile session setup and orientation handling
+
+Remove per-forward beforeExit listeners, the unused Android URL discovery reset flag and obsolete lint suppressions. Cover native orientation dispatch, security settings, stale Android logs and iOS reconnect cleanup.
+
+* fix(driver): prevent stale VM service URLs from resurfacing after a log reset
+
+Match log entries synchronously before the emitter returns. Cover a reset in the same turn and remove unnecessary event-loop waits from the launch tests.
+
+* fix(driver): apply longTap defaults when options are omitted
+
+### Features
+
+* **driver:** require Flutter 3.10 and Dart 3.0 and remove legacy touch and element handling ([#1011](https://github.com/appium/appium-flutter-driver/issues/1011)) ([381e319](https://github.com/appium/appium-flutter-driver/commit/381e319c200ff8ee0fe4cda9503177581df64727))
+
+## [5.0.3](https://github.com/appium/appium-flutter-driver/compare/v5.0.2...v5.0.3) (2026-12-15)
+
+### Bug Fixes
+
+* **driver:** take FLUTTER-context screenshots with the Flutter driver command ([#1001](https://github.com/appium/appium-flutter-driver/issues/1001)) ([5ff0c93](https://github.com/appium/appium-flutter-driver/commit/5ff0c9368785bd569a22db1e981184c6ad6b74c0))
+
+## [5.0.2](https://github.com/appium/appium-flutter-driver/compare/v5.0.1...v5.0.2) (2026-12-15)
+
+### Bug Fixes
+
+* **driver:** use the pinned Dart VM service port on iOS without scanning the device log ([#1000](https://github.com/appium/appium-flutter-driver/issues/1000)) ([aeae29d](https://github.com/appium/appium-flutter-driver/commit/aeae29dd7a0a7a39f796de49a80adb9e012658bb))
+
+## [5.0.1](https://github.com/appium/appium-flutter-driver/compare/v5.0.0...v5.0.1) (2026-12-15)
+
+### Bug Fixes
+
+* **driver:** declare sharp as optional; verify the npm bundle on PRs ([#995](https://github.com/appium/appium-flutter-driver/issues/995)) ([757b5dd](https://github.com/appium/appium-flutter-driver/commit/757b5ddaedb24868ebc9a33913f73861e04f9e0c))
+* **driver:** throw the errors reported by the logger instead of swallowing them ([#996](https://github.com/appium/appium-flutter-driver/issues/996)) ([9e697e6](https://github.com/appium/appium-flutter-driver/commit/9e697e679f43ca0fdae8b3fcab39be47770a004b))
+
+## [5.0.0](https://github.com/appium/appium-flutter-driver/compare/v4.7.0...v5.0.0) (2026-12-15)
+
+### ⚠ BREAKING CHANGES
+
+* Requires Appium 4, Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and npm 10 or newer. Appium 3 users should install `appium-flutter-driver@4.6.0`. Desktop sessions now reject ChromeDriver and Edge WebDriver binaries with unrecognized SHA-256 checksums. If a trusted binary specified by `CHROMEDRIVER_EXECUTABLE` or `MSEDGEDRIVER_EXECUTABLE` is rejected, start Appium with `--allow-insecure=flutter:chromedriver_allow_any_executable`.
+
+### Features
+
+* use appium 4 base ([#965](https://github.com/appium/appium-flutter-driver/issues/965)) ([12c3a37](https://github.com/appium/appium-flutter-driver/commit/12c3a37146d809684b71e9b9a807923d3f331a60))
+
+### Code Refactoring
+
+* **driver:** separate Chromium command startup from reply polling ([#990](https://github.com/appium/appium-flutter-driver/issues/990)) ([800a30a](https://github.com/appium/appium-flutter-driver/commit/800a30aac438fd07b93358d579fa3eae73001dd3))
+
 ## [4.7.0](https://github.com/appium/appium-flutter-driver/compare/v4.6.0...v4.7.0) (2026-12-15)
 
 ### Features

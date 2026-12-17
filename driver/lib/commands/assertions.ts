@@ -1,24 +1,21 @@
-import {byValueKey, byText, byTooltip, type SerializableFinder} from 'appium-flutter-finder';
 import {errors} from 'appium/driver.js';
 
-import type {FlutterDriver} from '../driver.js';
+import type {FlutterDriverHost} from '../driver-host.js';
+import {byText, byTooltip, byValueKey, type RawFinder, serializeFinder} from './finders.js';
 
 export type FinderInput =
   | {key: string}
   | {text: string}
   | {label: string}
-  | SerializableFinder
-  | string
-  | {getRawFinder: () => SerializableFinder}; // FlutterElement-like input
-
-// Serialize a finder to base64
-const serializeFinder = (finder: SerializableFinder): string => Buffer.from(JSON.stringify(finder)).toString('base64');
+  | RawFinder
+  | string // an already serialized finder
+  | {getRawFinder: () => RawFinder}; // FlutterElement-like input
 
 // Type guards
-const isRawFinder = (input: any): input is SerializableFinder =>
+const isRawFinder = (input: any): input is RawFinder =>
   input && typeof input === 'object' && typeof input.finderType === 'string';
 
-const isFlutterElementLike = (input: any): input is {getRawFinder: () => SerializableFinder} =>
+const isFlutterElementLike = (input: any): input is {getRawFinder: () => RawFinder} =>
   input && typeof input === 'object' && typeof input.getRawFinder === 'function';
 
 // Convert FinderInput to base64 string
@@ -56,7 +53,7 @@ function getFinderBase64(input: FinderInput): string {
 
 // Generic helper to wrap assert commands
 async function executeAssertion(
-  driver: FlutterDriver,
+  driver: FlutterDriverHost,
   command: string,
   input: FinderInput,
   timeout = 5000,
@@ -64,7 +61,7 @@ async function executeAssertion(
 ): Promise<void> {
   const base64 = getFinderBase64(input);
   try {
-    await driver.executeElementCommand(command, base64, {
+    await driver._executeElementCommand(command, base64, {
       timeout,
       ...extraArgs,
     });
@@ -76,11 +73,11 @@ async function executeAssertion(
 }
 
 // Exported assertion commands
-export const assertVisible = async (driver: FlutterDriver, input: FinderInput, timeout = 5000): Promise<void> =>
+export const assertVisible = async (driver: FlutterDriverHost, input: FinderInput, timeout = 5000): Promise<void> =>
   await executeAssertion(driver, 'waitFor', input, timeout, {visible: true});
 
-export const assertNotVisible = async (driver: FlutterDriver, input: FinderInput, timeout = 5000): Promise<void> =>
+export const assertNotVisible = async (driver: FlutterDriverHost, input: FinderInput, timeout = 5000): Promise<void> =>
   await executeAssertion(driver, 'waitForAbsent', input, timeout);
 
-export const assertTappable = async (driver: FlutterDriver, input: FinderInput, timeout = 5000): Promise<void> =>
+export const assertTappable = async (driver: FlutterDriverHost, input: FinderInput, timeout = 5000): Promise<void> =>
   await executeAssertion(driver, 'waitForTappable', input, timeout);

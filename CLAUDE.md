@@ -15,7 +15,7 @@ versioned/published sub-projects:
   kotlin, dotnet) that build the JSON payloads (`byValueKey`, `byText`, etc.) sent to the driver.
   Each has its own package manifest/build and is published separately.
 - `example/` — sample Flutter app-under-test plus example client scripts in several languages
-  (nodejs, python, ruby, java) used for manual and CI end-to-end testing.
+  (nodejs, python) used for manual and CI end-to-end testing.
 
 Only `driver/**` and `finder/**` changes trigger their respective CI workflows (see path filters in
 `.github/workflows/`).
@@ -34,18 +34,21 @@ npm run lint             # oxlint
 npm run lint:fix
 npm run format           # oxfmt
 npm run format:check     # used in CI
-npm test                 # build + node:test unit tests run with tsx (test/*.test.ts, plus the fork's *.test.mjs)
+npm run arch:check       # component boundaries (driver/AGENTS.md), used in CI
+npm test                 # build + node:test on the compiled tests (build/test/*.test.js)
 npm run clean            # tsc -b --clean
 ```
 
-Before committing, run `npm test && npm run lint && npm run format:check` — the same checks as
+Before committing, run `npm test && npm run lint && npm run format:check && npm run arch:check` — the same checks as
 `nodejs.yml`. `npm test` alone does not catch formatting (oxfmt joins parameter lists that fit on
 one line).
 
-Unit tests (`test/*.test.ts` since upstream #971/#982, run with `tsx --test`; the fork's own two are still `.mjs`) cover command routing and reconnects. Correctness is mostly verified by:
+Unit tests (`test/*.test.ts`, compiled to `build/test`) cover command routing and reconnects. After files
+move or are removed, delete `build/` first: stale compiled tests there would still run. Correctness is
+mostly verified by:
 - CI type-check/lint/format (`nodejs.yml`)
 - End-to-end functional runs against a real emulator/simulator + a real Flutter app-under-test
-  (`driver-function.yml`), driven by the Ruby example scripts in `example/ruby/`.
+  (`driver-function.yml`), driven by `example/nodejs/`.
 
 To install a local build into a local Appium server for manual testing:
 
@@ -64,21 +67,6 @@ Each finder implementation manages its own toolchain independently:
 - `finder/kotlin`: Gradle project (`./gradlew`), published via JitPack (`jitpack.yml` builds this)
 - `finder/dotnet`: `DotNetAppiumFlutterFinder.sln`
 
-### Release process (driver)
-
-```
-cd driver
-sh release.sh
-npm version <major|minor|patch>
-# update changelog
-git commit -am 'chore: bump version'
-git tag <version>       # e.g. v0.0.32
-git push origin <version>
-git push origin main
-```
-Then the `publish.yml` GitHub Actions workflow publishes to npm (this is a real, remote-affecting
-action — do not trigger it without explicit user instruction).
-
 ## Architecture (driver/)
 
 The driver extends Appium's `BaseDriver` and internally **wraps and proxies to another full Appium
@@ -86,10 +74,10 @@ driver** (`appium-uiautomator2-driver` on Android, `appium-xcuitest-driver` on i
 reimplementing native automation itself.
 
 - `lib/driver.ts` — `FlutterDriver` class, the entry point (`mainClass` in `driver/package.json`'s
-  `appium` config). Holds `this.proxydriver` (the wrapped UIA2/XCUITest driver instance) and
-  `this.socket` (the `IsolateSocket` connection to the Dart VM Service). Overrides
+  `appium` config). Holds `this._proxydriver` (the wrapped UIA2/XCUITest driver instance) and
+  `this._platformSession` (platform specifics, and the `transport` to the Dart VM Service). Overrides
   `createSession`/`deleteSession`/`executeCommand`/`proxyCommand`/`getProxyAvoidList` etc. to decide,
-  per-command, whether to handle it directly (Flutter context) or forward it to `proxydriver`
+  per-command, whether to handle it directly (Flutter context) or forward it to `_proxydriver`
   (native/webview context).
 
 - **Three contexts** (`lib/commands/context.ts`), switched via the standard Appium
@@ -103,18 +91,15 @@ reimplementing native automation itself.
     proxied even in webview context (context/appium/orientation/log endpoints — see
     `WEBVIEW_NO_PROXY` in `driver.ts`).
 
-- **Session bootstrapping** (`lib/sessions/session.ts`, `lib/sessions/android.ts`,
-  `lib/sessions/ios.ts`): `createSession` starts the platform-specific proxy driver
-  (`startAndroidSession`/`startIOSSession`), which launches/attaches the app and establishes the
-  `IsolateSocket` to the Dart VM. `reConnectFlutterDriver` re-establishes that socket after the
-  app-under-test's process changes (e.g. after `activateApp`, `mobile:activateApp`, or
-  `flutter:launchApp`) — required because a new process means a new VM Service endpoint.
+- **Session bootstrapping** (`lib/sessions/session.ts`, `lib/platforms/`): `createSession` finds the
+  `Platform` for the capabilities and starts it. `AndroidPlatform`/`IosPlatform` create the native
+  driver, launch/attach the app and connect to the Dart VM. `reConnectFlutterDriver` re-establishes
+  that connection after the app-under-test's process changes (e.g. after `activateApp` or
+  `mobile:startActivity`) — required because a new process means a new VM Service endpoint.
 
-- **Talking to the Dart VM** (`lib/sessions/observatory.ts`, `lib/sessions/isolate_socket.ts`):
-  `IsolateSocket` wraps the raw RPC WebSocket (`rpc-websockets`) connection to the Dart VM Service.
-  `executeElementCommand`/`executeGetVMCommand`/`executeGetIsolateCommand` send JSON-RPC requests
-  matching the `flutter_driver` wire protocol (`get_health`, `get_render_tree`, `tap`, `waitFor`,
-  etc.).
+- **Talking to the Dart VM** (`lib/transport.ts`, `lib/vm/`): commands use a `FlutterTransport`;
+  `VmTransport` sends them through `IsolateSocket` (JSON-RPC on `ws`). The requests match the
+  `flutter_driver` wire protocol (`get_health`, `get_render_tree`, `tap`, `waitFor`, etc.).
 
 - **Command dispatch** (`lib/commands/execute.ts`): all `flutter:*` / `mobile:*` execute-script
   commands are routed here through a `commandHandlers` map keyed by command name (stripped of the
@@ -153,25 +138,23 @@ reimplementing native automation itself.
   launch returns (on iOS, WDA's launch waits for the app to idle). Clearing it *after* the launch
   made `activateApp` on a real iPhone wait for a line that had already arrived and fail with "No
   observatory URL". The fork had its own fix for this (`launchAndReConnectFlutterDriver`), dropped
-  in favor of upstream's when merging; `test/activate-app-reconnect.test.mjs` still covers it.
-- `getObservatoryWsUri` (iOS) opens the device port through `devicePortConnector.connect`, which
-  is the fork's `connectDevicePort` (prefers the USB entry over Wi-Fi). Upstream calls
-  `utilities.connectPort` directly, so tests that mock that (`test/mobile-launch-app.test.ts`)
-  mock `devicePortConnector.connect` in this fork — re-check this after syncing upstream.
+  in favor of upstream's when merging; `test/mobile-launch-app.test.ts` covers it.
+- iOS opens the device port through `deviceTools.connectPort` (`lib/platforms/ios-device.ts`,
+  `appium-ios-remotexpc`), which prefers the USB entry of a device that is also listed over Wi-Fi. The
+  fork's own `connectDevicePort` did that for `appium-ios-device` and was dropped with upstream 6.x; the
+  fork only logs why a connection to the device port failed (`lib/platforms/ios.ts`).
 - Isolate selection is upstream's `selectFlutterDriverIsolate` (#946, any isolate with
   `ext.flutter.driver`). The fork's older "main-named isolates" loop (`1955b2a`) was removed when
   merging; the fork keeps only its connection retry and the detailed "extension not found" error
-  in `observatory.ts`. Since upstream 4.6.0 (#977) the connection is upstream's `ConnectionAttempt`;
+  in `lib/vm/observatory.ts`. Since upstream 4.6.0 (#977) the connection is upstream's `ConnectionAttempt`;
   the fork wraps it in `connectSocket`'s retry loop (5 attempts, kept within `setupTimeoutMs` when
-  given, no retry when the extension is missing), passes the missing-extension reason through
-  `ConnectionAttempt`'s `finish`, and re-throws RPC errors in `instrumentSocketCall`.
-- `getScreenshot` (`lib/commands/screen.ts`) uses flutter_driver's `screenshot` command, not
-  upstream's `_flutter.screenshot` RPC; upstream's test for it in `test/flutter-commands.test.ts`
-  is adapted to that.
-- `driver/npm-shrinkwrap.json` is committed — prefer `npm install` (respecting the shrinkwrap) over
-  actions that would regenerate it unnecessarily.
-- Peer dependency is `appium ^3.0.0`; Node engines are constrained to `^20.19.0 || ^22.12.0 ||
-  >=24.0.0` (see `driver/package.json`).
+  given, no retry when the extension is missing) and passes the missing-extension reason through
+  `ConnectionAttempt`'s `finish`.
+- Since upstream 5.0.0 the peer dependency is `appium ^4.0.0` (Node `^22.22.2 || ^24.15.0 || >=26.0.0`).
+  Moving between Appium majors needs `node_modules` deleted before `npm install` (ERESOLVE otherwise)
+  and the driver registered again (`appium driver uninstall flutter`, then `install --source=local`):
+  Appium caches the version and its peer dependency. The fork's Appium 3 version ends at 4.7.0
+  (`20654a2`).
 
 ## Fork customizations (Appium Inspector support)
 
@@ -190,7 +173,7 @@ In the `FLUTTER` context, these standard commands are forwarded to the app-under
 | `getPageSource` | `lib/commands/screen.ts` | `getPageSource` (XML built from the widget tree) |
 | `performActions` | `lib/commands/screen.ts`, `executeCommand` in `lib/driver.ts` | `performActions:<json>` |
 | `findElement` | `executeCommand` in `lib/driver.ts` | `findElement:<args>` |
-| `click` | `executeCommand` in `lib/driver.ts` | `performActions` with `{type: 'tap', elementId}` — unless `isFlutterFinderElementId()` says the id came from `appium-flutter-finder`, in which case it goes through the standard flutter_driver `tap` so apps without `appium_handler` keep working |
+| `click` | `executeCommand` in `lib/driver.ts` | `performActions` with `{type: 'tap', elementId}` — unless `isFlutterFinderElementId()` says the id is a serialized Flutter finder, in which case it goes through the standard flutter_driver `tap` so apps without `appium_handler` keep working |
 | `releaseActions` | `executeCommand` in `lib/driver.ts` | not forwarded; acknowledged with `null` (nothing to release) |
 
 - These commands fail (or return garbage) if the app doesn't register the handler via
@@ -203,4 +186,5 @@ In the `FLUTTER` context, these standard commands are forwarded to the app-under
   actually used in this project is `masaaki-hori/appium-handler`.
 - When merging upstream, re-check that `executeCommand`'s `FLUTTER_CONTEXT_NAME` branches above
   are still reached (an upstream refactor of command routing would silently send these commands to
-  `BaseDriver` and break Inspector without any build error).
+  `BaseDriver` and break Inspector without any build error). `test/inspector-commands.test.ts` covers
+  them. The commands are listed in `lib/commands/index.ts`, which assigns them to the prototype.

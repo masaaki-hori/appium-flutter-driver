@@ -1,15 +1,13 @@
 import {errors} from 'appium/driver.js';
 
-/* eslint-disable @typescript-eslint/no-non-null-assertion */
-import type {FlutterDriver} from '../driver.js';
+import type {FlutterDriverHost} from '../driver-host.js';
 import {reconnectAfterAppLaunch} from '../sessions/app-launch.js';
-import {normalizeIsolateId} from '../sessions/isolate_socket.js';
-import {sendFlutterCommand} from '../sessions/observatory.js';
 import {reConnectFlutterDriver} from '../sessions/session.js';
-import {launchApp} from './../ios/app.js';
+import {normalizeIsolateId} from '../vm/isolate_socket.js';
 import {assertVisible, assertNotVisible, assertTappable, type FinderInput} from './assertions.js';
 import {longTap, scroll, scrollIntoView, scrollUntilVisible, scrollUntilTapable} from './execute/scroll.js';
 import {checkCondition, waitFor, waitForAbsent, waitForTappable, type WaitCondition} from './execute/wait.js';
+import {getTransport, getVmService, sendFlutterCommand} from './flutter-driver.js';
 
 const flutterCommandRegex = /^[\s]*flutter[\s]*:(.+)/;
 
@@ -36,7 +34,7 @@ export type TextInputAction = (typeof TEXT_INPUT_ACTIONS)[number];
 const VALID_TEXT_INPUT_ACTIONS: ReadonlySet<string> = new Set(TEXT_INPUT_ACTIONS);
 
 // Define types for better type safety
-type CommandHandler = (driver: FlutterDriver, ...args: any[]) => Promise<any>;
+type CommandHandler = (driver: FlutterDriverHost, ...args: any[]) => Promise<any>;
 type CommandMap = Record<string, CommandHandler>;
 
 interface DragAndDropParams {
@@ -52,11 +50,6 @@ interface DiagnosticsOptions {
   includeProperties?: boolean;
 }
 
-interface LongTapOptions {
-  durationMilliseconds: number;
-  frequency?: number;
-}
-
 interface OffsetOptions {
   offsetType: 'bottomLeft' | 'bottomRight' | 'center' | 'topLeft' | 'topRight';
 }
@@ -65,85 +58,61 @@ interface OffsetOptions {
 const vmCommandHandlers: CommandMap = {
   launchApp: async (driver, appId: string, opts = {}) => {
     const {arguments: args = [], environment: env = {}} = opts;
-    await reconnectAfterAppLaunch.bind(driver)(async () => {
-      await launchApp(driver.internalCaps.udid!, appId, args, env);
-    });
+    const session = driver._platformSession;
+    if (!session?.launchApp) {
+      throw new errors.UnsupportedOperationError('flutter:launchApp requires an iOS device session');
+    }
+    await reconnectAfterAppLaunch.bind(driver)(() => session.launchApp!(appId, args, env));
   },
   connectObservatoryWsUrl: async (driver) => {
-    await reConnectFlutterDriver.bind(driver)(driver.internalCaps);
+    await reConnectFlutterDriver.bind(driver)(driver._internalCaps);
   },
-  getVMInfo: async (driver) => await driver.executeGetVMCommand(),
+  getVMInfo: async (driver) => await driver._executeGetVMCommand(),
   setIsolateId: async (driver, isolateId: string) => {
     const id = normalizeIsolateId(isolateId);
-    const isolate = await driver.socket!.getIsolate(id);
-    driver.socket!.isolateId = id;
+    const vm = getVmService(driver);
+    const isolate = await vm.getIsolate(id);
+    vm.isolateId = id;
     return isolate;
   },
   getIsolate: async (driver, isolateId?: string) =>
-    await driver.executeGetIsolateCommand(isolateId || driver.socket!.isolateId!),
+    await driver._executeGetIsolateCommand(isolateId || getVmService(driver).isolateId),
   clearTimeline: async (driver) => {
-    if (driver.nativeDesktop) {
-      const result = await driver.socket!.call('clearVMTimeline');
-      if (result?.type !== 'Success') {
-        throw new Error('The Dart VM did not clear the timeline');
-      }
-      return;
-    }
-    const call1 = driver.socket!.call('_clearVMTimeline');
-    const call2 = driver.socket!.call('clearVMTimeline');
-    const response = await Promise.any([call1, call2]);
-    if (response.type !== 'Success') {
+    const response = await getVmService(driver).call('clearVMTimeline');
+    if (response?.type !== 'Success') {
       throw new Error(`Could not clear timeline, response was ${JSON.stringify(response)}`);
     }
   },
 };
 
 const commandHandlers: CommandMap = {
-  forceGC: async (driver) => {
-    if (driver.desktopChromium) {
-      await driver.desktopChromium.collectGarbage();
-      return;
-    }
-    if (driver.nativeDesktop) {
-      const result = await driver.socket!.call('getAllocationProfile', {isolateId: driver.socket!.isolateId, gc: true});
-      if (result?.type !== 'AllocationProfile') {
-        throw new Error('The Dart VM did not return an allocation profile after garbage collection');
-      }
-      return;
-    }
-    const response = (await driver.socket!.call('_collectAllGarbage', {
-      isolateId: driver.socket!.isolateId,
-    })) as {type: string};
-    if (response.type !== 'Success') {
-      throw new Error(`Could not forceGC, response was ${JSON.stringify(response)}`);
-    }
-  },
-  checkHealth: async (driver) => (await driver.executeElementCommand('get_health')).status,
-  // The observatory WS URL the driver discovered + connected to (ws://host:port/[auth-code]/ws), or
+  forceGC: async (driver) => await getTransport(driver).forceGC(),
+  checkHealth: async (driver) => (await driver._executeElementCommand('get_health')).status,
+  // The Dart VM Service WebSocket URL the driver discovered + connected to (ws://host:port/[auth-code]/ws), or
   // null if not connected. Lets an external client attach its own Dart VM Service connection.
-  getVMServiceUrl: async (driver) => driver.connectedVmServiceUrl,
+  getVMServiceUrl: async (driver) => driver._connectedVmServiceUrl,
   getLayerTree: async (driver, timeout?: number) =>
-    (await driver.executeElementCommand('get_layer_tree', '', {timeout})).tree,
-  getRenderTree: async (driver) => (await driver.executeElementCommand('get_render_tree')).tree,
+    (await driver._executeElementCommand('get_layer_tree', '', {timeout})).tree,
+  getRenderTree: async (driver) => (await driver._executeElementCommand('get_render_tree')).tree,
   getBottomLeft: async (driver, finder: string) =>
-    driver.executeElementCommand('get_offset', finder, {offsetType: 'bottomLeft'}),
+    driver._executeElementCommand('get_offset', finder, {offsetType: 'bottomLeft'}),
   getBottomRight: async (driver, finder: string) =>
-    driver.executeElementCommand('get_offset', finder, {offsetType: 'bottomRight'}),
+    driver._executeElementCommand('get_offset', finder, {offsetType: 'bottomRight'}),
   getCenter: async (driver, finder: string) =>
-    driver.executeElementCommand('get_offset', finder, {offsetType: 'center'}),
+    driver._executeElementCommand('get_offset', finder, {offsetType: 'center'}),
   getTopLeft: async (driver, finder: string) =>
-    driver.executeElementCommand('get_offset', finder, {offsetType: 'topLeft'}),
+    driver._executeElementCommand('get_offset', finder, {offsetType: 'topLeft'}),
   getTopRight: async (driver, finder: string) =>
-    driver.executeElementCommand('get_offset', finder, {offsetType: 'topRight'}),
+    driver._executeElementCommand('get_offset', finder, {offsetType: 'topRight'}),
   getOffset: async (driver, elementBase64: string, options: OffsetOptions) =>
-    await driver.executeElementCommand('get_offset', elementBase64, options),
+    await driver._executeElementCommand('get_offset', elementBase64, options),
   waitForCondition: async (driver, conditionName: string) =>
-    await driver.executeElementCommand('waitForCondition', '', {
+    await driver._executeElementCommand('waitForCondition', '', {
       conditionName,
     }),
   getRenderObjectDiagnostics: async (driver, elementBase64: string, opts: DiagnosticsOptions = {}) => {
     const {subtreeDepth = 0, includeProperties = true} = opts;
-    return await driver.executeElementCommand('get_diagnostics_tree', elementBase64, {
+    return await driver._executeElementCommand('get_diagnostics_tree', elementBase64, {
       diagnosticsType: 'renderObject',
       includeProperties,
       subtreeDepth,
@@ -151,7 +120,7 @@ const commandHandlers: CommandMap = {
   },
   getWidgetDiagnostics: async (driver, elementBase64: string, opts: DiagnosticsOptions = {}) => {
     const {subtreeDepth = 0, includeProperties = true} = opts;
-    return await driver.executeElementCommand('get_diagnostics_tree', elementBase64, {
+    return await driver._executeElementCommand('get_diagnostics_tree', elementBase64, {
       diagnosticsType: 'widget',
       includeProperties,
       subtreeDepth,
@@ -161,11 +130,11 @@ const commandHandlers: CommandMap = {
     if (typeof enabled !== 'boolean') {
       throw new errors.InvalidArgumentError('setSemantics expects a boolean');
     }
-    const result = await driver.executeElementCommand('set_semantics', '', {enabled, timeout});
+    const result = await driver._executeElementCommand('set_semantics', '', {enabled, timeout});
     return result.changedState;
   },
   getSemanticsId: async (driver, elementBase64: string) =>
-    (await driver.executeElementCommand('get_semantics_id', elementBase64)).id,
+    (await driver._executeElementCommand('get_semantics_id', elementBase64)).id,
   waitForAbsent: async (driver, finder: string, timeout?: number) => await waitForAbsent(driver, finder, timeout),
   waitFor: async (driver, finder: string, timeout?: number) => await waitFor(driver, finder, timeout),
   waitForTappable: async (driver, finder: string, timeout?: number) => await waitForTappable(driver, finder, timeout),
@@ -193,19 +162,18 @@ const commandHandlers: CommandMap = {
         `Invalid text input action: ${formattedAction}. Valid actions are: ${TEXT_INPUT_ACTIONS.join(', ')}`,
       );
     }
-    return await driver.executeElementCommand('send_text_input_action', '', {action});
+    return await driver._executeElementCommand('send_text_input_action', '', {action});
   },
   requestData: async (driver, message: string) =>
     await sendFlutterCommand(driver, {
       command: 'request_data',
       message,
     }),
-  longTap: async (driver, finder: string, durationOrOptions: LongTapOptions) =>
-    await longTap(driver, finder, durationOrOptions),
+  longTap,
   waitUntilNoTransientCallbacks: async (driver, timeout?: number) =>
-    driver.executeElementCommand('waitForCondition', '', {conditionName: 'NoTransientCallbacksCondition', timeout}),
+    driver._executeElementCommand('waitForCondition', '', {conditionName: 'NoTransientCallbacksCondition', timeout}),
   waitForFirstFrame: async (driver) =>
-    await driver.executeElementCommand('waitForCondition', '', {
+    await driver._executeElementCommand('waitForCondition', '', {
       conditionName: 'FirstFrameRasterizedCondition',
     }),
   setFrameSync: async (driver, enabled: boolean, durationMilliseconds: number) =>
@@ -216,7 +184,7 @@ const commandHandlers: CommandMap = {
     }),
   clickElement: async (driver, finder: string, opts: {timeout?: number} = {}) => {
     const {timeout = 1000} = opts;
-    return await driver.executeElementCommand('tap', finder, {timeout});
+    return await driver._executeElementCommand('tap', finder, {timeout});
   },
   dragAndDropWithCommandExtension: async (driver, params: DragAndDropParams) =>
     await sendFlutterCommand(driver, {
@@ -235,7 +203,7 @@ const commandHandlers: CommandMap = {
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       throw new errors.InvalidArgumentError('customCommandExtension args must be an object');
     }
-    return await driver.executeElementCommand(command, undefined, args);
+    return await driver._executeElementCommand(command, undefined, args);
   },
   getTextWithCommandExtension: async (driver, params: {findBy: string}) =>
     await sendFlutterCommand(driver, {
@@ -243,27 +211,25 @@ const commandHandlers: CommandMap = {
       findBy: params.findBy,
     }),
 };
-export const execute = async function (this: FlutterDriver, rawCommand: string, args: any[]) {
+export const execute = async function (this: FlutterDriverHost, rawCommand: string, args: any[]) {
   const matching = rawCommand.match(flutterCommandRegex);
   if (!matching) {
     throw new errors.UnsupportedOperationError(`Command not supported: "${rawCommand}"`);
   }
 
   const command = matching[1].trim();
-  if (this.nativeDesktop && command === 'launchApp') {
-    throw new errors.UnsupportedOperationError('flutter:launchApp requires an iOS device session');
+  const clipboard = this._transport?.clipboard?.bind(this._transport);
+  if (clipboard && command === 'getClipboard') {
+    return clipboard(args[0]);
   }
-  if (this.desktopChromium && command === 'getClipboard') {
-    return this.desktopChromium.clipboard(args[0]);
-  }
-  if (this.desktopChromium && command === 'setClipboard') {
+  if (clipboard && command === 'setClipboard') {
     const [content, contentType] = args;
     if (typeof content !== 'string') {
       throw new errors.InvalidArgumentError('setClipboard expects a base64-encoded string');
     }
-    return this.desktopChromium.clipboard(contentType, content);
+    return clipboard(contentType, content);
   }
-  if (Object.hasOwn(vmCommandHandlers, command) && this.desktopChromium) {
+  if (Object.hasOwn(vmCommandHandlers, command) && !this._transport?.vm) {
     throw new errors.UnsupportedOperationError(`${rawCommand} requires a mobile app or a Dart VM Service connection`);
   }
   const handlers = Object.hasOwn(vmCommandHandlers, command) ? vmCommandHandlers : commandHandlers;
